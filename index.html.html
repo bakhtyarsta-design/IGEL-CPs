@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#12324a">
+  <title>SEFA QR Camera Scanner</title>
+  <style>
+    :root{color-scheme:light;--navy:#12324a;--teal:#1f7186;--ink:#172b3a;--muted:#607482;--line:#dce5eb;--bg:#f3f6f8;--red:#9e1a2e;--green:#16774a}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;padding:env(safe-area-inset-top) 14px env(safe-area-inset-bottom)}
+    main{max-width:720px;margin:0 auto;padding:20px 0 36px}.card{background:#fff;border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 8px 26px rgba(18,50,74,.08)}
+    h1{font-size:22px;line-height:1.2;color:var(--navy);margin:0}.sub{color:var(--muted);font-size:13px;margin:7px 0 16px}.banner{padding:10px 12px;border-radius:10px;background:#fff6e6;border:1px solid #f0d7a8;color:#745114;font-size:12px;margin:14px 0}
+    .video-wrap{background:#101820;border-radius:14px;overflow:hidden;min-height:220px;display:grid;place-items:center;position:relative}video{width:100%;max-height:65vh;object-fit:cover;display:block;background:#101820}video[hidden]{display:none}.placeholder{color:#e8eef2;text-align:center;padding:28px 20px;font-size:14px}
+    .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}.btn{border:0;border-radius:10px;background:var(--teal);color:white;padding:12px 15px;min-height:46px;font-weight:700;font-size:14px;cursor:pointer;flex:1}.btn.secondary{background:#edf3f6;color:var(--navy);border:1px solid var(--line)}.btn.stop{background:#fff0f0;color:var(--red);border:1px solid #f2c9c9}.btn:disabled{opacity:.48;cursor:not-allowed}
+    select,input{width:100%;min-height:46px;border:1px solid #ccd8e0;border-radius:10px;padding:9px 11px;font:inherit;background:#fff;color:var(--ink)}label{display:block;font-size:12px;color:#425969;font-weight:700;margin:15px 0 6px}.status{margin-top:14px;padding:11px 13px;border-radius:10px;background:#eef5f8;border:1px solid #d6e5ec;color:#345a6b;font-size:13px;overflow-wrap:anywhere}.status.error{background:#fff0f0;border-color:#f2c9c9;color:var(--red)}.status.success{background:#eaf7f0;border-color:#bfe6ce;color:var(--green)}
+    .token{margin-top:14px;display:none}.token.show{display:block}.token code{display:block;overflow-wrap:anywhere;background:#f1f5f8;padding:12px;border-radius:8px;margin:8px 0;font-size:14px}.foot{margin-top:16px;color:var(--muted);font-size:11px;text-align:center}
+    @media(min-width:560px){main{padding-top:34px}.card{padding:24px}.video-wrap{min-height:300px}}
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+</head>
+<body>
+<main>
+  <section class="card">
+    <h1>SEFA appointment QR scanner</h1>
+    <p class="sub">Staff camera verification · iPhone · Android · Windows · Mac</p>
+    <div class="banner"><strong>Demonstration scanner.</strong> This page only reads the QR code locally and returns its decoded token to the staff appointment tab. It does not upload camera video or make visa decisions.</div>
+    <div class="video-wrap">
+      <video id="preview" autoplay muted playsinline webkit-playsinline hidden></video>
+      <div id="placeholder" class="placeholder">Tap “Start rear camera” and allow camera access when your browser asks.</div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="rearBtn" type="button">Start rear camera</button>
+      <button class="btn secondary" id="frontBtn" type="button">Start front camera</button>
+      <button class="btn stop" id="stopBtn" type="button" disabled>Stop camera</button>
+    </div>
+    <label for="cameraSelect">Choose a camera (optional)</label>
+    <select id="cameraSelect" disabled><option value="">Start a camera first</option></select>
+    <div id="status" class="status" role="status" aria-live="polite">Ready. Start a camera to scan an appointment QR code.</div>
+    <div id="tokenPanel" class="token">
+      <strong>Decoded verification token</strong>
+      <code id="tokenValue"></code>
+      <div class="actions"><button class="btn secondary" id="copyBtn" type="button">Copy token</button><button class="btn" id="returnBtn" type="button">Return to staff tab</button></div>
+    </div>
+  </section>
+  <p class="foot">Keep this tab open while the staff verification page receives the decoded token.</p>
+</main>
+<canvas id="canvas" hidden></canvas>
+<script>
+(function(){
+  'use strict';
+  const params=new URLSearchParams(location.search);
+  const parentOrigin=params.get('parentOrigin')||'';
+  const nonce=params.get('nonce')||'';
+  const lang=params.get('lang')||'en';
+  const video=document.getElementById('preview');
+  const canvas=document.getElementById('canvas');
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const statusEl=document.getElementById('status');
+  const placeholder=document.getElementById('placeholder');
+  const cameraSelect=document.getElementById('cameraSelect');
+  const tokenPanel=document.getElementById('tokenPanel');
+  let activeStream=null,animationId=0,lastDecodeAt=0,lastDecoded='',currentMode='environment';
+  const translations={
+    en:{ready:'Ready. Start a camera to scan an appointment QR code.',denied:'Camera permission was denied. Allow camera access for this scanner website in your browser settings, then tap Start camera again.',missing:'No camera was found on this device.',busy:'The camera is busy or unavailable. Close other camera apps and try again.',secure:'Camera access requires HTTPS. Open the secure published scanner URL.',noApi:'This browser does not provide camera access. Use the manual token field on the staff tab.',library:'QR decoder library did not load. Check the internet connection and reload this page.',scanning:'Camera started. Hold the QR code steady inside the frame.',found:'QR code read. The token has been sent to the staff appointment tab.',noOpener:'The staff tab could not be reached. Copy the token below and enter it manually in the staff page.'},
+    fa:{ready:'آماده است. برای اسکن کود QR کمره را فعال کنید.',denied:'اجازه کمره رد شد. دسترسی کمره را برای این وب‌سایت در تنظیمات مرورگر اجازه دهید و دوباره تلاش کنید.',missing:'هیچ کمره‌ای در این دستگاه پیدا نشد.',busy:'کمره مصروف یا غیرقابل دسترس است. برنامه‌های دیگر کمره را ببندید.',secure:'دسترسی کمره به HTTPS نیاز دارد.',noApi:'این مرورگر از کمره پشتیبانی نمی‌کند. کود را به‌صورت دستی در صفحه کارمند وارد کنید.',library:'کتابخانه رمزگشایی QR بار نشد. اتصال اینترنت را بررسی و صفحه را تازه کنید.',scanning:'کمره فعال شد. کود QR را ثابت در مقابل کمره نگه دارید.',found:'کود QR خوانده شد و به صفحه کارمند فرستاده شد.',noOpener:'صفحه کارمند پیدا نشد. کود را کاپی و به‌صورت دستی وارد کنید.'},
+    ps:{ready:'چمتو دی. د QR کوډ د لوستلو لپاره کامره پیل کړئ.',denied:'د کامرې اجازه رد شوه. د دې وېبپاڼې لپاره د براوزر په امستنو کې کامره فعاله کړئ او بیا هڅه وکړئ.',missing:'په دې وسیله کې کامره ونه موندل شوه.',busy:'کامره بوخته یا د لاسرسي وړ نه ده. د کامرې نور پروګرامونه وتړئ.',secure:'د کامرې لپاره HTTPS ته اړتیا ده.',noApi:'دا براوزر کامره نه شي کارولی. کوډ د کارکوونکي په پاڼه کې په لاس ولیکئ.',library:'د QR لوستلو کتابتون نه دی پورته شوی. انټرنېټ وګورئ او پاڼه بیا پورته کړئ.',scanning:'کامره فعاله ده. QR کوډ د کامرې مخې ته ثابت ونیسئ.',found:'QR کوډ ولوستل شو او د کارکوونکي پاڼې ته ولېږل شو.',noOpener:'د کارکوونکي پاڼه ونه موندل شوه. کوډ کاپي او په لاس یې ولیکئ.'}
+  };
+  const text=translations[lang]||translations.en;
+  document.documentElement.lang=lang==='fa'?'fa':lang==='ps'?'ps':'en';
+  document.documentElement.dir=(lang==='fa'||lang==='ps')?'rtl':'ltr';
+  function setStatus(message,type){statusEl.textContent=message;statusEl.className='status'+(type?' '+type:'');}
+  function stopTracks(){
+    if(animationId){cancelAnimationFrame(animationId);animationId=0;}
+    if(activeStream){activeStream.getTracks().forEach(track=>{try{track.stop();}catch(e){}});activeStream=null;}
+    video.pause();video.srcObject=null;video.hidden=true;placeholder.hidden=false;
+    document.getElementById('stopBtn').disabled=true;
+  }
+  function constraintsFor(mode,deviceId){
+    const videoConstraints={width:{ideal:1280},height:{ideal:720}};
+    if(deviceId) videoConstraints.deviceId={exact:deviceId};
+    else if(mode==='environment'||mode==='user') videoConstraints.facingMode={ideal:mode};
+    return {audio:false,video:videoConstraints};
+  }
+  function startCamera(mode,deviceId){
+    if(!window.isSecureContext){setStatus(text.secure,'error');return;}
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setStatus(text.noApi,'error');return;}
+    stopTracks();
+    currentMode=mode||'environment';
+    // Invoke getUserMedia immediately from the button/select event (important on iOS Safari).
+    let request;
+    try{request=navigator.mediaDevices.getUserMedia(constraintsFor(currentMode,deviceId));}
+    catch(err){handleCameraError(err);return;}
+    setStatus('Requesting camera permission…');
+    request.then(stream=>{
+      activeStream=stream;
+      video.muted=true;video.autoplay=true;video.setAttribute('playsinline','');video.setAttribute('webkit-playsinline','');
+      video.srcObject=stream;video.hidden=false;placeholder.hidden=true;
+      document.getElementById('stopBtn').disabled=false;
+      return video.play();
+    }).then(()=>{
+      setStatus(text.scanning,'success');
+      populateCameras();
+      scanFrame();
+    }).catch(handleCameraError);
+  }
+  function handleCameraError(err){
+    stopTracks();
+    const name=err&&err.name?err.name:'';
+    if(/NotAllowedError|PermissionDeniedError|SecurityError/i.test(name))setStatus(text.denied+' On iPhone, use Safari or Chrome and allow Camera for this scanner site.','error');
+    else if(/NotFoundError|DevicesNotFoundError/i.test(name))setStatus(text.missing,'error');
+    else if(/NotReadableError|AbortError|TrackStartError|OverconstrainedError/i.test(name))setStatus(text.busy+' Try the other camera button or choose another camera.','error');
+    else setStatus((err&&err.message?err.message:String(err||'Camera error')),'error');
+  }
+  function populateCameras(){
+    if(!navigator.mediaDevices.enumerateDevices)return;
+    navigator.mediaDevices.enumerateDevices().then(devices=>{
+      const cameras=devices.filter(d=>d.kind==='videoinput');
+      cameraSelect.innerHTML='';
+      if(!cameras.length){cameraSelect.add(new Option('No camera list available',''));cameraSelect.disabled=true;return;}
+      cameraSelect.add(new Option('Select another camera…',''));
+      cameras.forEach((camera,index)=>cameraSelect.add(new Option(camera.label||('Camera '+(index+1)),camera.deviceId)));
+      cameraSelect.disabled=false;
+    }).catch(()=>{});
+  }
+  function scanFrame(){
+    if(!activeStream||video.readyState<2||!video.videoWidth){animationId=requestAnimationFrame(scanFrame);return;}
+    const now=Date.now();
+    if(now-lastDecodeAt>=120){
+      lastDecodeAt=now;
+      canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+      ctx.drawImage(video,0,0,canvas.width,canvas.height);
+      const frame=ctx.getImageData(0,0,canvas.width,canvas.height);
+      if(window.jsQR){
+        const result=window.jsQR(frame.data,frame.width,frame.height,{inversionAttempts:'dontInvert'});
+        if(result&&result.data&&result.data!==lastDecoded){lastDecoded=result.data;onDecoded(result.data);return;}
+      } else {stopTracks();setStatus(text.library,'error');return;}
+    }
+    animationId=requestAnimationFrame(scanFrame);
+  }
+  function onDecoded(token){
+    stopTracks();
+    document.getElementById('tokenValue').textContent=token;
+    tokenPanel.classList.add('show');
+    setStatus(text.found,'success');
+    const message={type:'SEFA_QR_SCANNED',token:token,nonce:nonce};
+    let sent=false;
+    if(window.opener&&parentOrigin){
+      try{window.opener.postMessage(message,parentOrigin);sent=true;}catch(e){}
+    }
+    if(!sent)setStatus(text.noOpener,'error');
+  }
+  window.addEventListener('message',event=>{
+    if(!parentOrigin||event.origin!==parentOrigin)return;
+    const m=event.data||{};
+    if(m.type==='SEFA_SCANNER_STOP'&&m.nonce===nonce)stopTracks();
+  });
+  document.getElementById('rearBtn').addEventListener('click',()=>startCamera('environment'));
+  document.getElementById('frontBtn').addEventListener('click',()=>startCamera('user'));
+  document.getElementById('stopBtn').addEventListener('click',()=>{stopTracks();setStatus(text.ready);});
+  cameraSelect.addEventListener('change',()=>{if(cameraSelect.value)startCamera('device',cameraSelect.value);});
+  document.getElementById('copyBtn').addEventListener('click',async()=>{
+    const token=document.getElementById('tokenValue').textContent;
+    try{await navigator.clipboard.writeText(token);setStatus('Token copied. Return to the staff tab to verify it.','success');}
+    catch(e){setStatus('Select and copy the token above, then paste it into the staff page.','error');}
+  });
+  document.getElementById('returnBtn').addEventListener('click',()=>{if(window.opener){try{window.opener.focus();}catch(e){}}});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopTracks();});
+  window.addEventListener('pagehide',stopTracks);
+  if(!window.jsQR)setStatus(text.library,'error');
+  else if(!window.isSecureContext)setStatus(text.secure,'error');
+  else setStatus(text.ready);
+})();
+</script>
+</body>
+</html>
